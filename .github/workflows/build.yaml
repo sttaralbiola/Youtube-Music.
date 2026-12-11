@@ -1,0 +1,219 @@
+name: Build YT Music APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      # same signing key every build, so new APKs install over the old one
+      - name: Restore signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: ytm-debug-keystore-v1
+
+      - name: Generate Android project
+        shell: bash
+        run: |
+          set -e
+          R=app/src/main/res
+          mkdir -p app/src/main/java/com/ytm/app $R/drawable $R/drawable-nodpi $R/mipmap-anydpi-v26 $R/values
+          cp App.kt app/src/main/java/com/ytm/app/App.kt
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "YTMusic"
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+              id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.ytm.app'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.ytm.app'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = '17' }
+          }
+          dependencies {
+              implementation 'androidx.core:core-ktx:1.13.1'
+              implementation 'androidx.webkit:webkit:1.11.0'
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+              <application
+                  android:label="YT Music"
+                  android:icon="@mipmap/ic_launcher"
+                  android:theme="@style/AppTheme"
+                  android:allowBackup="false"
+                  android:hardwareAccelerated="true">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:windowSoftInputMode="adjustResize"
+                      android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation|smallestScreenSize|screenLayout|density|uiMode">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service
+                      android:name=".AppService"
+                      android:exported="false"
+                      android:foregroundServiceType="mediaPlayback" />
+              </application>
+          </manifest>
+          EOF
+
+          cat > $R/values/styles.xml <<'EOF'
+          <resources>
+              <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+                  <item name="android:windowBackground">@android:color/black</item>
+                  <item name="android:statusBarColor">#030303</item>
+                  <item name="android:navigationBarColor">#030303</item>
+              </style>
+          </resources>
+          EOF
+
+          cat > $R/values/colors.xml <<'EOF'
+          <resources>
+              <color name="ic_bg">#030303</color>
+          </resources>
+          EOF
+
+          # ---- app icon: YouTube Music icon ----
+          # priority: icon.png in repo  >  downloaded site icon  >  drawn lookalike
+          if [ -f icon.png ]; then
+            cp icon.png $R/drawable-nodpi/ic_ytm.png
+          elif curl -fsSL --max-time 30 -o /tmp/ytm.png "https://www.google.com/s2/favicons?domain=music.youtube.com&sz=256" \
+               && [ "$(head -c 4 /tmp/ytm.png | tail -c 3)" = "PNG" ]; then
+            cp /tmp/ytm.png $R/drawable-nodpi/ic_ytm.png
+          else
+            cat > $R/drawable/ic_ytm.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#FF0000"
+                  android:pathData="M54,54m-50,0a50,50 0,1 1,100 0a50,50 0,1 1,-100 0" />
+              <path android:strokeColor="#FFFFFF" android:strokeWidth="5" android:fillColor="#00000000"
+                  android:pathData="M54,54m-30,0a30,30 0,1 1,60 0a30,30 0,1 1,-60 0" />
+              <path android:fillColor="#FFFFFF" android:pathData="M46,40L46,68L70,54Z" />
+          </vector>
+          EOF
+          fi
+
+          cat > $R/drawable/ic_launcher_fg.xml <<'EOF'
+          <inset xmlns:android="http://schemas.android.com/apk/res/android"
+              android:drawable="@drawable/ic_ytm"
+              android:inset="14%" />
+          EOF
+
+          cat > $R/mipmap-anydpi-v26/ic_launcher.xml <<'EOF'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_bg" />
+              <foreground android:drawable="@drawable/ic_launcher_fg" />
+          </adaptive-icon>
+          EOF
+
+          # ---- small white UI icons (Material paths) ----
+          icon() {
+          cat > $R/drawable/ic_$1.xml <<EOF
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFF" android:pathData="$2" />
+          </vector>
+          EOF
+          }
+          icon prev  "M6,6h2v12H6zM9.5,12l8.5,6V6z"
+          icon play  "M8,5v14l11,-7z"
+          icon next  "M6,18l8.5,-6L6,6v12zM16,6v12h2V6h-2z"
+          icon min   "M19,13H5v-2h14v2z"
+          icon open  "M19,19H5V5h7V3H5C3.89,3 3,3.9 3,5v14c0,1.1 0.89,2 2,2h14c1.1,0 2,-0.9 2,-2v-7h-2v7zM14,3v2h3.59l-9.83,9.83 1.41,1.41L19,6.41V10h2V3h-7z"
+          icon close "M19,6.41L17.59,5 12,10.59 6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 12,13.41 17.59,19 19,17.59 13.41,12z"
+
+          cat > $R/drawable/ic_grip.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:strokeColor="#CCFFFFFF" android:strokeWidth="2"
+                  android:strokeLineCap="round" android:fillColor="#00000000"
+                  android:pathData="M20,8L8,20M20,14L14,20" />
+          </vector>
+          EOF
+
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk YTMusic.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YTMusic-APK
+          path: YTMusic.apk
+
+      # "deploy": publishes the APK as a GitHub Release you can download on your phone
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: YT Music build ${{ github.run_number }}
+          files: YTMusic.apk
